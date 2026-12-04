@@ -1322,7 +1322,9 @@ public final class ChainEvents {
             this.drops = drops;
             this.capture = new CaptureContext(drops);
             this.totalLimit = mode.isBlast() ? Config.MAX_BLAST_BLOCKS.get() : Config.MAX_NORMAL_BLOCKS.get();
-            this.areaDepthLimit = Config.MAX_NORMAL_BLOCKS.get();
+            // The knob is a block budget, not a depth: one 3x3 step covers nine blocks, so the tunnel
+            // is only allowed a ninth of the budget in depth.
+            this.areaDepthLimit = Config.MAX_NORMAL_BLOCKS.get() / (mode == ChainMode.AREA_1X1 ? 1 : 9);
             this.graphOffsets = mode.isBlast()
                     ? BLAST_OFFSETS.computeIfAbsent(Config.BLAST_SEARCH_DISTANCE.get(), ChainEvents::createBlastOffsets)
                     : NORMAL_OFFSETS;
@@ -1442,6 +1444,9 @@ public final class ChainEvents {
                     }
 
                     BlockState state = getBlockStateForSearch(level, candidate, loadedChunks);
+                    if (state == null) {
+                        continue;
+                    }
                     if (isEligible(level, player, candidate, state, targetBlock, mode, harvestCache)
                             && breakOne(level, player, candidate, state)) {
                         brokenCount++;
@@ -1509,6 +1514,9 @@ public final class ChainEvents {
                         }
 
                         BlockState state = getBlockStateForSearch(level, candidate, loadedChunks);
+                        if (state == null) {
+                            continue;
+                        }
                         if (isEligible(level, player, candidate, state, targetBlock, mode, harvestCache)
                                 && breakOne(level, player, candidate, state)) {
                             brokenCount++;
@@ -1554,7 +1562,7 @@ public final class ChainEvents {
             int breaks = 0;
             // Area modes share the normal per-tick budget on purpose: one knob tunes both speeds.
             int breakLimit = Config.MAX_NORMAL_BLOCKS_PER_TICK.get();
-            while (breaks < breakLimit && areaDepth <= areaDepthLimit
+            while (breaks < breakLimit && brokenCount < totalLimit && areaDepth <= areaDepthLimit
                     && HELD_KEYS.contains(player.getUUID())) {
                 if (areaIndex >= planeSize) {
                     areaDepth++;
@@ -1573,6 +1581,9 @@ public final class ChainEvents {
                 }
 
                 BlockState state = getBlockStateForSearch(level, candidate, loadedChunks);
+                if (state == null) {
+                    continue;
+                }
                 if (isEligible(level, player, candidate, state, targetBlock, mode, harvestCache)
                         && breakOne(level, player, candidate, state)) {
                     brokenCount++;
@@ -1627,6 +1638,9 @@ public final class ChainEvents {
 
                 BlockPos candidate = sparseTargets.poll();
                 BlockState state = getBlockStateForSearch(level, candidate, loadedChunks);
+                if (state == null) {
+                    continue;
+                }
                 if (isEligible(level, player, candidate, state, targetBlock, mode, harvestCache)
                         && breakOne(level, player, candidate, state)) {
                     brokenCount++;
@@ -1842,6 +1856,10 @@ public final class ChainEvents {
 
     }
 
+    // Never pulls a chunk in from inside a tick. A range chain walks straight ahead until it runs
+    // out of matching blocks, so on an island the column reaches ungenerated ground and asking the
+    // provider for it would generate dozens of chunks right there. Unloaded ground counts as "cannot
+    // be mined": the search ends at the edge of what is resident. Returns null in that case.
     private static BlockState getBlockStateForSearch(ServerLevel level, BlockPos pos,
             Long2ObjectMap<LevelChunk> loadedChunks) {
         int chunkX = pos.getX() >> 4;
@@ -1849,7 +1867,10 @@ public final class ChainEvents {
         long key = chunkKey(chunkX, chunkZ);
         LevelChunk chunk = loadedChunks.get(key);
         if (chunk == null) {
-            chunk = level.getChunk(chunkX, chunkZ);
+            chunk = level.getChunkSource().getChunkNow(chunkX, chunkZ);
+            if (chunk == null) {
+                return null;
+            }
             loadedChunks.put(key, chunk);
         }
         return chunk.getBlockState(pos);

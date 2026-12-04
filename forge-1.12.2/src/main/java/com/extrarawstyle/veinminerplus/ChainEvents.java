@@ -1346,7 +1346,9 @@ public final class ChainEvents {
             this.mode = mode;
             this.drops = drops;
             this.totalLimit = mode.isBlast() ? Config.maxBlastBlocks : Config.maxNormalBlocks;
-            this.areaDepthLimit = Config.maxNormalBlocks;
+            // The knob is a block budget, not a depth: one 3x3 step covers nine blocks, so the tunnel
+            // is only allowed a ninth of the budget in depth.
+            this.areaDepthLimit = Config.maxNormalBlocks / (mode == ChainMode.AREA_1X1 ? 1 : 9);
             if (mode.isBlast()) {
                 List<BlockPos> cached = BLAST_OFFSETS.get(Config.blastSearchDistance);
                 if (cached == null) {
@@ -1463,6 +1465,9 @@ public final class ChainEvents {
                     }
 
                     IBlockState state = getBlockStateForSearch(candidate);
+                    if (state == null) {
+                        continue;
+                    }
                     if (isEligible(level, player, candidate, state, targetBlock, targetVariant, mode)
                             && breakOne(level, player, candidate, state)) {
                         brokenCount++;
@@ -1521,6 +1526,9 @@ public final class ChainEvents {
                         }
 
                         IBlockState state = getBlockStateForSearch(candidate);
+                        if (state == null) {
+                            continue;
+                        }
                         if (isEligible(level, player, candidate, state, targetBlock, targetVariant, mode)
                                 && breakOne(level, player, candidate, state)) {
                             brokenCount++;
@@ -1557,7 +1565,7 @@ public final class ChainEvents {
             int breaks = 0;
             // Area modes share the normal per-tick budget on purpose: one knob tunes both speeds.
             int breakLimit = Config.maxNormalBlocksPerTick;
-            while (breaks < breakLimit && areaDepth <= areaDepthLimit) {
+            while (breaks < breakLimit && brokenCount < totalLimit && areaDepth <= areaDepthLimit) {
                 if (areaIndex >= planeSize) {
                     areaDepth++;
                     areaIndex = 0;
@@ -1574,6 +1582,9 @@ public final class ChainEvents {
                 }
 
                 IBlockState state = getBlockStateForSearch(candidate);
+                if (state == null) {
+                    continue;
+                }
                 if (isEligible(level, player, candidate, state, targetBlock, targetVariant, mode)
                         && breakOne(level, player, candidate, state)) {
                     brokenCount++;
@@ -1620,6 +1631,9 @@ public final class ChainEvents {
 
                 BlockPos candidate = sparseTargets.poll().pos;
                 IBlockState state = getBlockStateForSearch(candidate);
+                if (state == null) {
+                    continue;
+                }
                 if (isEligible(level, player, candidate, state, targetBlock, targetVariant, mode)
                         && breakOne(level, player, candidate, state)) {
                     brokenCount++;
@@ -1783,7 +1797,14 @@ public final class ChainEvents {
             long key = chunkKey(chunkX, chunkZ);
             Chunk chunk = loadedChunks.get(key);
             if (chunk == null) {
-                chunk = level.getChunk(chunkX, chunkZ);
+                // Never pull a chunk in from inside a tick: a range chain walks straight ahead, and
+                // on an island the column reaches ungenerated ground where asking the provider would
+                // generate it on the spot. Unloaded ground counts as "cannot be mined"; null tells
+                // the caller to skip this position.
+                chunk = level.getChunkProvider().getLoadedChunk(chunkX, chunkZ);
+                if (chunk == null) {
+                    return null;
+                }
                 loadedChunks.put(key, chunk);
             }
             lastChunk = chunk;
